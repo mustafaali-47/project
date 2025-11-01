@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>🌾 AI Grain Analyzer</title>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+  <style>
+    body {
+      font-family: "Poppins", sans-serif;
+      text-align: center;
+      background: #f8f9fa;
+      margin: 0;
+      padding: 30px;
+    }
+    video, canvas {
+      width: 320px;
+      height: 240px;
+      border-radius: 12px;
+      margin-top: 10px;
+      object-fit: cover;
+    }
+    .card {
+      background: white;
+      padding: 20px;
+      border-radius: 16px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+      display: inline-block;
+    }
+    h1 { color: #2c3e50; }
+    #label-container { margin-top: 15px; font-size: 18px; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>📷 AI Grain Analyzer</h1>
+    <video id="webcam" autoplay playsinline></video>
+    <canvas id="canvas" style="display:none;"></canvas>
+    <div id="label-container">Initializing camera...</div>
+  </div>
+
+<script>
+  // === 🧠 CONFIGURATION ===
+  const MODEL_URL = "https://teachablemachine.withgoogle.com/models/ETyXrGjZu/";
+  const CLOUD_NAME = "ddkrdrngm";      // 🔁 Replace with your Cloudinary Cloud Name
+  const UPLOAD_PRESET = "grain_upload";      // 🔁 Replace with your Unsigned Upload Preset
+  const THINGSPEAK_WRITE_KEY = "K5XU7MZX3D1J5BDA";  // 🔁 Replace with your ThingSpeak Write API key
+  const CAPTURE_INTERVAL = 5000; // 🔁 Capture every 5 seconds
+
+  let model;
+
+  async function init() {
+    try {
+      // Load Teachable Machine model
+      const modelURL = MODEL_URL + "model.json";
+      const metadataURL = MODEL_URL + "metadata.json";
+      model = await tmImage.load(modelURL, metadataURL);
+
+      // Access back camera (environment mode)
+      const constraints = { video: { facingMode: "environment" }, audio: false };
+      const video = document.getElementById("webcam");
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      video.srcObject = stream;
+
+      document.getElementById("label-container").innerText = "✅ Camera ready — capturing every 5 seconds...";
+      // Wait 2 sec to stabilize camera, then start auto capture
+      setTimeout(captureAndPredict, 2000);
+      setInterval(captureAndPredict, CAPTURE_INTERVAL);
+    } 
+    catch (err) {
+      console.error("Camera error:", err);
+      document.getElementById("label-container").innerText = "❌ Unable to access camera.";
+    }
+  }
+
+  async function captureAndPredict() {
+    const video = document.getElementById("webcam");
+    const canvas = document.getElementById("canvas");
+    const ctx = canvas.getContext("2d");
+
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    const prediction = await model.predict(canvas);
+    const topResult = prediction.sort((a, b) => b.probability - a.probability)[0];
+
+    document.getElementById("label-container").innerHTML =
+      `✅ Classified as: <b>${topResult.className}</b><br>
+       Confidence: ${(topResult.probability * 100).toFixed(2)}%<br>
+       ⏳ Uploading...`;
+
+    canvas.toBlob(async (blob) => {
+      try {
+        // === Upload to Cloudinary ===
+        const formData = new FormData();
+        formData.append("file", blob);
+        formData.append("upload_preset", UPLOAD_PRESET);
+
+        const cloudinaryRes = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
+          method: "POST",
+          body: formData
+        });
+
+        const data = await cloudinaryRes.json();
+        const imageUrl = data.secure_url;
+        console.log("☁️ Uploaded to Cloudinary:", imageUrl);
+
+        // === Send to ThingSpeak ===
+        const thingspeakURL = `https://api.thingspeak.com/update?api_key=${THINGSPEAK_WRITE_KEY}&field3=${encodeURIComponent(topResult.className)}&field4=${encodeURIComponent(imageUrl)}`;
+        await fetch(thingspeakURL);
+
+        document.getElementById("label-container").innerHTML =
+          `✅ Classified as: <b>${topResult.className}</b><br>
+           Confidence: ${(topResult.probability * 100).toFixed(2)}%<br>
+           ☁️ Uploaded to Cloudinary<br>
+           📡 Sent to ThingSpeak`;
+      } 
+      catch (error) {
+        console.error("Upload or ThingSpeak error:", error);
+        document.getElementById("label-container").innerText = "❌ Upload failed. Check Cloudinary/ThingSpeak setup.";
+      }
+    }, "image/jpeg");
+  }
+
+  init();
+</script>
+</body>
+</html>
